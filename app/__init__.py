@@ -50,8 +50,8 @@ def create_app(test_config=None):
         or app.config["SECRET_KEY"] == app.config["QR_SIGNING_SECRET"]
     ):
         raise RuntimeError("Configure distinct random SECRET_KEY and QR_SIGNING_SECRET values of at least 32 characters.")
-    if not 1 <= app.config["QR_TOKEN_TTL_SECONDS"] <= 300:
-        raise RuntimeError("QR_TOKEN_TTL_SECONDS must be between 1 and 300.")
+    if not 1 <= app.config["QR_TOKEN_TTL_SECONDS"] <= 600:
+        raise RuntimeError("QR_TOKEN_TTL_SECONDS must be between 1 and 600.")
     if not 0 <= app.config["ATTENDANCE_ELIGIBILITY_THRESHOLD"] <= 100:
         raise RuntimeError("ATTENDANCE_ELIGIBILITY_THRESHOLD must be between 0 and 100.")
     app.config["RATELIMIT_DEFAULT"] = app.config["RATE_LIMIT_DEFAULT"]

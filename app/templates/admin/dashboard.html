@@ -13,6 +13,7 @@
       <li><a class="sidebar-link" href="#faculty" data-tooltip="Faculty Management" aria-label="Faculty Management">{{ icons.icon('users') }}<span class="nav-label">Faculty Management</span></a></li>
       <li><a class="sidebar-link" href="#subjects" data-tooltip="Subject Management" aria-label="Subject Management">{{ icons.icon('book-open') }}<span class="nav-label">Subject Management</span></a></li>
       <li><a class="sidebar-link" href="#faculty-assignment" data-tooltip="Faculty-Subject Assignment" aria-label="Faculty-Subject Assignment">{{ icons.icon('user-check') }}<span class="nav-label">Faculty-Subject Assignment</span></a></li>
+      <li><a class="sidebar-link" href="{{ url_for('admin.bulk_import') }}" data-tooltip="Bulk CSV import" aria-label="Bulk CSV import">{{ icons.icon('file-spreadsheet') }}<span class="nav-label">Bulk CSV import</span></a></li>
       <li><a class="sidebar-link" href="#classes" data-tooltip="Class Management" aria-label="Class Management">{{ icons.icon('building-2') }}<span class="nav-label">Class Management</span></a></li>
       <li><a class="sidebar-link" href="#attendance-reports" data-tooltip="Attendance Reports" aria-label="Attendance Reports">{{ icons.icon('chart-no-axes-combined') }}<span class="nav-label">Attendance Reports</span></a></li>
       <li><a class="sidebar-link" href="#announcements" data-tooltip="Announcements" aria-label="Announcements">{{ icons.icon('bell') }}<span class="nav-label">Announcements</span></a></li>
@@ -37,7 +38,14 @@
   </aside>
 
   <section class="content-panel" id="overview">
-    <h1>{{ icons.icon('building-2') }}Institution management</h1>
+    <header class="dashboard-header">
+      <div>
+        <p class="dashboard-eyebrow">ADMINISTRATION</p>
+        <h1>{{ icons.icon('building-2') }}Admin dashboard</h1>
+        <p class="muted">Manage accounts, academic structure, and attendance operations.</p>
+      </div>
+      <span class="role-chip">Administrator</span>
+    </header>
     <div class="stats-grid">
       <div class="stat-card">{{ icons.icon('users') }}<div><span>Total Users</span><strong>{{ stats.users }}</strong></div></div>
       <div class="stat-card">{{ icons.icon('graduation-cap') }}<div><span>Students</span><strong>{{ stats.students }}</strong></div></div>
@@ -151,8 +159,14 @@
       </div>
 
       <div class="panel-card">
-        <h3>{{ icons.icon('users') }}Create Institutional Account</h3>
-        <p class="muted">Use the account email as the login username. Save the password when you create the account; passwords are stored securely and cannot be viewed later.</p>
+        <h3>{{ icons.icon('users') }}Create accounts from the verified roster</h3>
+        <p class="muted">Use the account email as the login username. For roster-based setup, import student, faculty, subject, and faculty-assignment CSV files; valid imports email one-time password setup links.</p>
+        <a class="primary-btn" href="{{ url_for('admin.bulk_import') }}">{{ icons.icon('file-spreadsheet') }}Open bulk CSV importer</a>
+      </div>
+
+      <div class="panel-card">
+        <h3>{{ icons.icon('user-round') }}Create a single account</h3>
+        <p class="muted">Use verified institutional details. Passwords are stored securely and cannot be viewed later.</p>
         <form method="post" action="{{ url_for('admin.create_user') }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
           <div class="field"><label>Full name</label><input type="text" name="full_name" required /></div>
@@ -174,20 +188,6 @@
           <button type="submit" class="primary-btn">{{ icons.icon('save') }}Save User</button>
         </form>
       </div>
-    </div>
-
-    <div class="panel-card" id="login-credentials">
-      <h3>{{ icons.icon('user-round') }}Login credentials</h3>
-      <p class="muted">These student and faculty credentials are examples for the demo accounts created by the demo-data seeder. Admin login uses the configured admin email and password; the password cannot be recovered from the app.</p>
-      <table>
-        <thead><tr><th>Role</th><th>Username</th><th>Password</th></tr></thead>
-        <tbody>
-          <tr><td>Student (demo)</td><td>demo.student001@example.com</td><td>Student123!</td></tr>
-          <tr><td>Faculty (demo)</td><td>faculty01@example.com</td><td>Faculty123!</td></tr>
-          <tr><td>Admin</td><td>{{ current_user.email }}</td><td>Configured as ADMIN_PASSWORD</td></tr>
-        </tbody>
-      </table>
-      <p class="muted">The admin password is the value set during setup in the <code>.env</code> file. Do not use demo credentials in production.</p>
     </div>
 
     <div class="panel-card" id="accounts">
@@ -302,9 +302,15 @@
     </div>
 
     <div class="panel-card" id="sessions">
-      <h3>{{ icons.icon('calendar-clock') }}Recent Sessions</h3>
+      <h3>{{ icons.icon('calendar-clock') }}Recent sessions</h3>
+      <form method="get" action="{{ url_for('admin.dashboard', _anchor='sessions') }}" class="audit-filters">
+        <div class="field"><label for="session-search">Search sessions</label><input id="session-search" name="session_search" value="{{ session_search }}" maxlength="100" placeholder="Title or subject" /></div>
+        <div class="field"><label for="session-status">Status</label><select id="session-status" name="session_status"><option value="">All statuses</option>{% for status in ['active', 'closed', 'finalized', 'cancelled', 'draft'] %}<option value="{{ status }}" {{ 'selected' if session_status == status else '' }}>{{ status|capitalize }}</option>{% endfor %}</select></div>
+        <button class="primary-btn" type="submit">{{ icons.icon('search') }}Search</button>
+        <a class="secondary-btn" href="{{ url_for('admin.dashboard', _anchor='sessions') }}">Clear</a>
+      </form>
       <table>
-        <thead><tr><th>Title</th><th>Subject</th><th>Status</th><th>Time</th></tr></thead>
+        <thead><tr><th>Title</th><th>Subject</th><th>Status</th><th>Time</th><th>Options</th></tr></thead>
         <tbody>
           {% for session in sessions %}
           <tr>
@@ -312,14 +318,52 @@
             <td>{{ session.subject.name }}</td>
             <td>{{ session.status }}</td>
             <td>{{ session.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td class="session-actions">
+              <a class="secondary-btn" href="{{ url_for('admin.dashboard', selected_session=session.id, session_search=session_search, session_status=session_status, _anchor='sessions') }}">View details</a>
+              <a class="secondary-btn" href="{{ url_for('admin.export_attendance_csv', session_id=session.id) }}">Export CSV</a>
+            </td>
           </tr>
+          {% else %}
+          <tr><td colspan="5" class="muted">No attendance sessions yet.</td></tr>
           {% endfor %}
         </tbody>
       </table>
+      {% if selected_session %}
+        <div class="panel-card" id="session-details">
+          <h4>{{ selected_session.title }} attendance details</h4>
+          <p class="muted">{{ selected_session.subject.name }} · {{ selected_session.status|capitalize }} · {{ selected_session.created_at.strftime('%Y-%m-%d %H:%M') }}</p>
+          <form method="get" action="{{ url_for('admin.dashboard', _anchor='session-details') }}" class="audit-filters">
+            <input type="hidden" name="selected_session" value="{{ selected_session.id }}" />
+            <input type="hidden" name="session_search" value="{{ session_search }}" />
+            <input type="hidden" name="session_status" value="{{ session_status }}" />
+            <div class="field"><label for="student-search">Find a student</label><input id="student-search" name="student_search" value="{{ student_search }}" maxlength="100" placeholder="Name or register number" /></div>
+            <button class="primary-btn" type="submit">{{ icons.icon('search') }}Search</button>
+            <a class="secondary-btn" href="{{ url_for('admin.dashboard', selected_session=selected_session.id, session_search=session_search, session_status=session_status, _anchor='session-details') }}">Clear</a>
+            <a class="secondary-btn" href="{{ url_for('admin.export_attendance_csv', session_id=selected_session.id) }}">{{ icons.icon('download') }}Export this session</a>
+          </form>
+          <table>
+            <thead><tr><th>Student</th><th>Register number</th><th>Status</th><th>Checked in (UTC)</th><th>Verification</th></tr></thead>
+            <tbody>
+              {% for record in session_records %}
+              <tr>
+                <td>{{ record.student.user.full_name }}</td>
+                <td>{{ record.student.student_number or 'Not provided' }}</td>
+                <td>{{ record.status|capitalize }}</td>
+                <td>{{ record.checked_in_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+                <td>{{ 'Verified QR' if record.token_id else 'Unverified' }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="5" class="muted">{{ 'No attendance records match this search.' if student_search else 'No attendance records for this session.' }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          <a class="secondary-btn" href="{{ url_for('admin.dashboard', session_search=session_search, session_status=session_status, _anchor='sessions') }}">All sessions</a>
+        </div>
+      {% endif %}
     </div>
 
     <div class="panel-card" id="attendance-reports">
-      <h3>{{ icons.icon('chart-no-axes-combined') }}Attendance report and audit export</h3>
+      <h3>{{ icons.icon('chart-no-axes-combined') }}Attendance report</h3>
       <form method="get" action="{{ url_for('admin.export_attendance_csv') }}" class="audit-filters">
         <div class="field"><label for="report-subject">Subject</label><select id="report-subject" name="subject_id"><option value="">All subjects</option>{% for subject in subjects %}<option value="{{ subject.id }}">{{ subject.name }}</option>{% endfor %}</select></div>
         <div class="field"><label for="report-student">Student</label><select id="report-student" name="student_id"><option value="">All students</option>{% for user in users if user.role == 'student' and user.student_profile %}<option value="{{ user.student_profile.id }}">{{ user.full_name }}</option>{% endfor %}</select></div>
@@ -328,7 +372,7 @@
         <div class="field"><label for="report-end">Through</label><input id="report-end" type="date" name="end_date" /></div>
         <button class="primary-btn" type="submit">{{ icons.icon('download') }}Download attendance CSV</button>
       </form>
-      <p class="muted">CSV timestamps use UTC. Audit event reports remain available in Security monitoring.</p>
+      <p class="muted">CSV timestamps use UTC.</p>
     </div>
 
     <div class="panel-card security-panel" id="security">

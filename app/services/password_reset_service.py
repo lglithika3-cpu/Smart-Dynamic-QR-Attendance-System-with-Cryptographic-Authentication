@@ -36,11 +36,11 @@ def send_password_reset(user, raw_token):
 
     reset_url = urljoin(public_base_url.rstrip("/") + "/", "password-reset") + f"#{raw_token}"
     message = EmailMessage()
-    message["Subject"] = "Reset your Privacy Attendance password"
+    message["Subject"] = "Set or reset your Privacy Attendance password"
     message["From"] = sender
     message["To"] = user.email
     message.set_content(
-        "A password reset was requested for your account. "
+        "A password setup or reset was requested for your account. "
         f"Use this one-time link within {current_app.config['PASSWORD_RESET_TTL_MINUTES']} minutes:\n\n"
         f"{reset_url}\n\nIf you did not request this change, ignore this message."
     )

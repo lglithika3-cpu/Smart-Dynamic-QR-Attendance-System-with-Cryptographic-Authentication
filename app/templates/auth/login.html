@@ -11,9 +11,9 @@
       fetchpriority="high"
     />
     <div class="auth-visual-copy">
-      <p class="auth-eyebrow">ACADEMIC ATTENDANCE PLATFORM</p>
-      <h1>Smart Dynamic Attendance System</h1>
-      <p>Secure and Efficient Attendance Management</p>
+      <p class="auth-eyebrow">ACADEMIC ATTENDANCE</p>
+      <h1>Privacy Attendance</h1>
+      <p>Secure attendance management</p>
     </div>
   </section>
 
@@ -21,7 +21,7 @@
     <div class="auth-card">
       <p class="auth-form-eyebrow">{{ 'STUDENT REGISTRATION' if register_view else 'WELCOME BACK' }}</p>
       <h2 id="login-title">{{ 'Create student account' if register_view else 'Sign in to continue' }}</h2>
-      <p class="muted">{{ 'Registration requires administrator approval.' if register_view else 'Sign in using your registered email or institutional ID. Save your login details in a secure password manager.' }}</p>
+      <p class="muted">{{ 'Your account will be available after administrator approval.' if register_view else 'Use your registered email or institutional ID.' }}</p>
 
     <form method="post" novalidate>
       {{ form.hidden_tag() }}
@@ -30,6 +30,14 @@
         <div class="field">
           {{ form.full_name.label }}
           {{ form.full_name() }}
+        </div>
+        <div class="field">
+          <label for="year">Year of study</label>
+          <input id="year" name="year" maxlength="20" placeholder="For example, Year 1" />
+        </div>
+        <div class="field">
+          <label for="section">Session / section</label>
+          <input id="section" name="section" maxlength="20" placeholder="For example, 2026-A" />
         </div>
       {% endif %}
 

@@ -3,7 +3,7 @@ import json
 import csv
 from io import StringIO
 
-from flask import Blueprint, current_app, flash, jsonify, make_response, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, flash, jsonify, make_response, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 from sqlalchemy import func, or_
 from sqlalchemy.exc import SQLAlchemyError
@@ -50,6 +50,37 @@ def dashboard():
     assignments = FacultySubjectAssignment.query.filter_by(faculty_id=faculty_profile.id).all() if faculty_profile else []
     allowed_subject_ids = [assignment.subject_id for assignment in assignments]
     owned_sessions = AttendanceSession.query.filter_by(faculty_id=faculty_profile.id).all() if faculty_profile else []
+    classes = (
+        AttendanceSession.query.filter_by(
+            faculty_id=faculty_profile.id,
+            status="finalized",
+        )
+        .order_by(AttendanceSession.start_time.desc(), AttendanceSession.id.desc())
+        .limit(10)
+        .all()
+        if faculty_profile
+        else []
+    )
+    active_sessions = (
+        AttendanceSession.query.filter_by(
+            faculty_id=faculty_profile.id,
+            status="active",
+        )
+        .order_by(AttendanceSession.created_at.desc())
+        .all()
+        if faculty_profile
+        else []
+    )
+    qr_session_id = request.args.get("qr_session_id", "")
+    qr_session = None
+    if qr_session_id:
+        if not qr_session_id.isdigit() or not faculty_profile:
+            abort(404)
+        qr_session = AttendanceSession.query.filter_by(
+            id=int(qr_session_id),
+            faculty_id=faculty_profile.id,
+            status="active",
+        ).first_or_404()
     sessions_query = AttendanceSession.query.filter_by(faculty_id=faculty_profile.id) if faculty_profile else AttendanceSession.query.filter(False)
 
     search = request.args.get("search", "").strip()[:100]
@@ -78,6 +109,15 @@ def dashboard():
             or_(User.full_name.ilike(f"%{search}%"), StudentProfile.student_number.ilike(f"%{search}%"))
         ).distinct()
     sessions = sessions_query.order_by(AttendanceSession.created_at.desc()).all()
+    selected_session_id = request.args.get("selected_session", "")
+    selected_session = None
+    if selected_session_id:
+        if not selected_session_id.isdigit() or not faculty_profile:
+            abort(404)
+        selected_session = AttendanceSession.query.filter_by(
+            id=int(selected_session_id),
+            faculty_id=faculty_profile.id,
+        ).first_or_404()
     enrolled_student_ids = set(
         student_id
         for (student_id,) in db.session.query(StudentEnrollment.student_id)
@@ -117,8 +157,12 @@ def dashboard():
     return render_template(
         "faculty/dashboard.html",
         assignments=assignments,
+        classes=classes,
+        active_sessions=active_sessions,
+        qr_session=qr_session,
         enrolled_students=enrolled_students,
         sessions=sessions,
+        selected_session=selected_session,
         stats=stats,
         correction_requests=correction_requests,
         session_filters={"search": search, "subject_id": subject_filter, "start_date": start_date, "end_date": end_date},
@@ -177,7 +221,7 @@ def create_session():
         return redirect(url_for("faculty.dashboard"))
 
     flash("Session created and attendance is open.", "success")
-    return redirect(url_for("faculty.dashboard"))
+    return redirect(url_for("faculty.dashboard", qr_session_id=session.id, _anchor="qr-panel"))
 
 
 @faculty_bp.route("/session/<int:session_id>/toggle", methods=["POST"])
@@ -282,6 +326,15 @@ def export_attendance_csv():
     if faculty_profile is None:
         return redirect(url_for("faculty.dashboard"))
     query = AttendanceRecord.query.join(AttendanceSession).filter(AttendanceSession.faculty_id == faculty_profile.id)
+    session_filter = request.args.get("session_id", "")
+    if session_filter:
+        if not session_filter.isdigit():
+            abort(404)
+        session = AttendanceSession.query.filter_by(
+            id=int(session_filter),
+            faculty_id=faculty_profile.id,
+        ).first_or_404()
+        query = query.filter(AttendanceSession.id == session.id)
     subject_filter = request.args.get("subject_id", "")
     if subject_filter.isdigit():
         assigned = FacultySubjectAssignment.query.filter_by(
@@ -322,7 +375,8 @@ def export_attendance_csv():
         ]))
     response = make_response(output.getvalue())
     response.headers["Content-Type"] = "text/csv; charset=utf-8"
-    response.headers["Content-Disposition"] = "attachment; filename=faculty-attendance.csv"
+    filename = f"faculty-session-{session_filter}.csv" if session_filter else "faculty-attendance.csv"
+    response.headers["Content-Disposition"] = f"attachment; filename={filename}"
     response.headers["Cache-Control"] = "no-store"
     AuditLog.create_event(current_user.id, "faculty_attendance_exported", details="Faculty attendance report exported.")
     return response

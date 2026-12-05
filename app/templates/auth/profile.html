@@ -3,7 +3,7 @@
 {% block content %}
   <div class="dashboard">
     <section class="content-panel" aria-labelledby="profile-heading">
-      <h1 id="profile-heading">{{ icons.icon('user-round') }}Account profile &amp; security</h1>
+      <h1 id="profile-heading">{{ icons.icon('user-round') }}Profile &amp; security</h1>
       {% if security_protected %}
         <p class="security-status security-status-ok">{{ icons.icon('shield-check') }}Account Protected</p>
       {% else %}
@@ -55,11 +55,11 @@
             </div>
             <div class="field">
               <label for="year">Year of study</label>
-              <input id="year" value="{{ student_profile.year or 'Not assigned' }}" disabled />
+              <input id="year" name="year" maxlength="20" value="{{ student_profile.year or '' }}" placeholder="For example, Year 1" />
             </div>
             <div class="field">
-              <label for="section">Section</label>
-              <input id="section" value="{{ student_profile.section or 'Not assigned' }}" disabled />
+              <label for="section">Session / section</label>
+              <input id="section" name="section" maxlength="20" value="{{ student_profile.section or '' }}" placeholder="For example, 2026-A" />
             </div>
             <div class="field">
               <label for="date_of_birth">Date of birth</label>
@@ -86,7 +86,7 @@
             <textarea id="bio" name="bio" maxlength="2000" rows="4">{{ current_user.bio or '' }}</textarea>
           </div>
         </div>
-        <button class="primary-btn" type="submit">{{ icons.icon('save') }}Save permitted details</button>
+        <button class="primary-btn" type="submit">{{ icons.icon('save') }}Save changes</button>
       </form>
 
       {% if student_profile %}

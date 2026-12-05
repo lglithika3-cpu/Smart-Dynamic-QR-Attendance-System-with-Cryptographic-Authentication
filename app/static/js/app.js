@@ -80,6 +80,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const qrRefreshTimers = new WeakMap();
   document.querySelectorAll('.generate-qr').forEach((button) => {
+    const sessionSelect = document.getElementById('qr-session-select');
     const loadQr = async () => {
       const previousTimer = qrRefreshTimers.get(button);
       if (previousTimer) window.clearTimeout(previousTimer);
@@ -115,6 +116,12 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     button.addEventListener('click', loadQr);
+    if (sessionSelect) {
+      sessionSelect.addEventListener('change', () => {
+        button.dataset.sessionId = sessionSelect.value;
+      });
+    }
+    if (button.dataset.autoGenerate === 'true') loadQr();
   });
 
   const video = document.getElementById('qr-video');

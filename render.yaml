@@ -37,3 +37,17 @@ services:
         value: "true"
       - key: RATELIMIT_STORAGE_URI
         value: memory://
+      - key: MAIL_HOST
+        sync: false
+      - key: MAIL_PORT
+        value: "587"
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: MAIL_USE_TLS
+        value: "true"
+      - key: MAIL_FROM
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false

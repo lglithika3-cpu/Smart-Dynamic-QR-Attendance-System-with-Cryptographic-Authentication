@@ -118,7 +118,7 @@ class Config:
     }
     WTF_CSRF_ENABLED = os.getenv("WTF_CSRF_ENABLED", "True").lower() not in {"0", "false", "no"}
     QR_SIGNING_SECRET = os.getenv("QR_SIGNING_SECRET")
-    QR_TOKEN_TTL_SECONDS = int(os.getenv("QR_TOKEN_TTL_SECONDS", "30"))
+    QR_TOKEN_TTL_SECONDS = int(os.getenv("QR_TOKEN_TTL_SECONDS", "600"))
     PERMANENT_SESSION_LIFETIME = timedelta(minutes=int(os.getenv("SESSION_LIFETIME_MINUTES", "30")))
     RATE_LIMIT_DEFAULT = os.getenv("RATE_LIMIT_DEFAULT", "200 per hour")
     RATE_LIMIT_AUTH = os.getenv("RATE_LIMIT_AUTH", "20/minute")

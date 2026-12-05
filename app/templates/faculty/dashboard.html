@@ -25,7 +25,14 @@
   </aside>
 
   <section class="content-panel" id="overview">
-    <h1>{{ icons.icon('book-open') }}Faculty workspace</h1>
+    <header class="dashboard-header">
+      <div>
+        <p class="dashboard-eyebrow">FACULTY PORTAL</p>
+        <h1>{{ icons.icon('book-open') }}Faculty workspace</h1>
+        <p class="muted">Manage your subjects, class sessions, and attendance reports.</p>
+      </div>
+      <span class="role-chip">Faculty</span>
+    </header>
 
     <div class="stats-grid">
       <div class="stat-card">{{ icons.icon('book-open') }}<div><span>Assigned subjects</span><strong>{{ stats.subjects }}</strong></div></div>
@@ -50,14 +57,17 @@
 
     <div class="panel-card" id="classes">
       <h3>{{ icons.icon('school') }}My Classes</h3>
-      {% if assignments %}
+      {% if classes %}
         <ul class="subject-list">
-          {% for assignment in assignments %}
-            <li>{{ assignment.subject.course.name }} <span class="muted">{{ assignment.subject.code }}</span></li>
+          {% for class_session in classes %}
+            <li>
+              <a href="{{ url_for('faculty.dashboard', selected_session=class_session.id, _anchor='sessions') }}">{{ class_session.title }}</a>
+              <span class="muted">{{ class_session.subject.name }} · {{ class_session.start_time.strftime('%Y-%m-%d') if class_session.start_time else '' }}</span>
+            </li>
           {% endfor %}
         </ul>
       {% else %}
-        <p class="muted">No classes are available for your assigned subjects.</p>
+        <p class="muted">No finalized classes are available yet.</p>
       {% endif %}
     </div>
 
@@ -93,8 +103,33 @@
       </div>
     </div>
 
+    <div class="panel-card" id="qr-panel">
+      <h3>{{ icons.icon('qr-code') }}Attendance QR code</h3>
+      {% if active_sessions %}
+        <div class="field">
+          <label for="qr-session-select">Active session</label>
+          <select id="qr-session-select">
+            {% for active_session in active_sessions %}
+              <option value="{{ active_session.id }}" {{ 'selected' if qr_session and qr_session.id == active_session.id else '' }}>
+                {{ active_session.title }} · {{ active_session.subject.name }}
+              </option>
+            {% endfor %}
+          </select>
+        </div>
+        <button
+          class="primary-btn generate-qr"
+          type="button"
+          data-session-id="{{ qr_session.id if qr_session else active_sessions[0].id }}"
+          data-auto-generate="{{ 'true' if qr_session else 'false' }}"
+        >{{ icons.icon('qr-code') }}Generate QR</button>
+        <div id="qr-output" class="qr-box" aria-live="polite"></div>
+      {% else %}
+        <p class="muted">Create an active session to generate its QR code.</p>
+      {% endif %}
+    </div>
+
     <div class="panel-card" id="sessions">
-      <h3>{{ icons.icon('clipboard-check') }}Attendance history and reports</h3>
+      <h3>{{ icons.icon('clipboard-check') }}Session history</h3>
       <form method="get" action="{{ url_for('faculty.dashboard', _anchor='sessions') }}" class="audit-filters">
         <div class="field"><label for="faculty-search">Search student</label><input id="faculty-search" name="search" value="{{ session_filters.search }}" maxlength="100" placeholder="Name or register number" /></div>
         <div class="field"><label for="faculty-subject">Subject</label><select id="faculty-subject" name="subject_id"><option value="">All assigned subjects</option>{% for assignment in assignments %}<option value="{{ assignment.subject_id }}" {{ 'selected' if session_filters.subject_id == assignment.subject_id|string else '' }}>{{ assignment.subject.name }}</option>{% endfor %}</select></div>
@@ -104,29 +139,17 @@
         <a class="secondary-btn" href="{{ url_for('faculty.export_attendance_csv', search=session_filters.search, subject_id=session_filters.subject_id, start_date=session_filters.start_date, end_date=session_filters.end_date) }}">{{ icons.icon('download') }}Download CSV</a>
       </form>
       <table>
-        <thead><tr><th>Title</th><th>Subject</th><th>Status</th><th>Attendance details</th><th>Present</th><th>QR / Controls</th></tr></thead>
+        <thead><tr><th>Title</th><th>Subject</th><th>Status</th><th>Present</th><th>Controls</th></tr></thead>
         <tbody>
           {% for session in sessions %}
             <tr>
-              <td>{{ session.title }}</td>
+              <td><a href="{{ url_for('faculty.dashboard', selected_session=session.id, search=session_filters.search, subject_id=session_filters.subject_id, start_date=session_filters.start_date, end_date=session_filters.end_date, _anchor='sessions') }}">{{ session.title }}</a></td>
               <td>{{ session.subject.name }}</td>
               <td>{{ session.status }}</td>
-              <td>
-                {% if session.attendance_records %}
-                  {% for record in session.attendance_records %}
-                    <div>{{ record.student.user.full_name }} ({{ record.status }})</div>
-                  {% endfor %}
-                {% else %}
-                  <span class="muted">No check-ins</span>
-                {% endif %}
-              </td>
-              <td>
-                <strong>{{ session.attendance_records|length }} present</strong>
-              </td>
+              <td><strong>{{ session.attendance_records|length }} present</strong></td>
               <td class="session-actions">
                 {% if session.status == 'active' %}
-                  <button class="secondary-btn generate-qr" type="button" data-session-id="{{ session.id }}">{{ icons.icon('qr-code') }}Generate QR</button>
-                  <span class="muted">Session active</span>
+                  <a class="secondary-btn" href="{{ url_for('faculty.dashboard', qr_session_id=session.id, _anchor='qr-panel') }}">Open QR panel</a>
                 {% elif session.status == 'closed' %}
                   <span class="muted">Ready to finalize</span>
                 {% else %}
@@ -151,7 +174,31 @@
           {% endfor %}
         </tbody>
       </table>
-      <div id="qr-output" class="qr-box" aria-live="polite"></div>
+      {% if selected_session %}
+        <div class="panel-card" id="session-details">
+          <h4>{{ selected_session.title }} attendance details</h4>
+          <p class="muted">{{ selected_session.subject.name }} · {{ selected_session.created_at.strftime('%Y-%m-%d %H:%M') }} · {{ selected_session.status|capitalize }}</p>
+          <div class="session-actions">
+            <a class="secondary-btn" href="{{ url_for('faculty.export_attendance_csv', session_id=selected_session.id) }}">{{ icons.icon('download') }}Export session</a>
+            <a class="secondary-btn" href="{{ url_for('faculty.dashboard', search=session_filters.search, subject_id=session_filters.subject_id, start_date=session_filters.start_date, end_date=session_filters.end_date, _anchor='sessions') }}">All sessions</a>
+          </div>
+          <table>
+            <thead><tr><th>Student</th><th>Student number</th><th>Status</th><th>Checked in</th></tr></thead>
+            <tbody>
+              {% for record in selected_session.attendance_records %}
+                <tr>
+                  <td>{{ record.student.user.full_name }}</td>
+                  <td>{{ record.student.student_number or 'Not provided' }}</td>
+                  <td>{{ record.status|capitalize }}</td>
+                  <td>{{ record.checked_in_at.strftime('%Y-%m-%d %H:%M:%S') }} UTC</td>
+                </tr>
+              {% else %}
+                <tr><td colspan="4" class="muted">No check-ins for this session.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
     </div>
 
     <div class="panel-card" id="corrections">

@@ -2,7 +2,7 @@ import csv
 from datetime import datetime, timedelta
 from io import StringIO
 
-from flask import Blueprint, current_app, flash, make_response, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, flash, make_response, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 from sqlalchemy import or_
 from email_validator import EmailNotValidError, validate_email
@@ -25,6 +25,12 @@ from app.models.models import (
     User,
 )
 from app.services.csv_service import safe_csv_cell
+from app.services.bulk_import_service import (
+    CSV_COLUMNS,
+    email_delivery_configured,
+    import_validated_rows,
+    validate_import,
+)
 
 admin_bp = Blueprint("admin", __name__)
 
@@ -53,7 +59,42 @@ def dashboard():
     departments = Department.query.order_by(Department.name).all()
     courses = Course.query.order_by(Course.name).all()
     subjects = Subject.query.order_by(Subject.name).all()
-    sessions = AttendanceSession.query.order_by(AttendanceSession.created_at.desc()).limit(8).all()
+    session_search = request.args.get("session_search", "").strip()[:100]
+    session_status = request.args.get("session_status", "")
+    sessions_query = AttendanceSession.query.join(Subject)
+    if session_search:
+        sessions_query = sessions_query.filter(
+            or_(
+                AttendanceSession.title.ilike(f"%{session_search}%"),
+                Subject.name.ilike(f"%{session_search}%"),
+                Subject.code.ilike(f"%{session_search}%"),
+            )
+        )
+    if session_status in {"active", "closed", "finalized", "cancelled", "draft"}:
+        sessions_query = sessions_query.filter(AttendanceSession.status == session_status)
+    sessions_query = sessions_query.order_by(AttendanceSession.created_at.desc())
+    sessions = sessions_query.limit(100 if session_search or session_status else 8).all()
+    selected_session_id = request.args.get("selected_session", "")
+    selected_session = None
+    session_records = []
+    student_search = request.args.get("student_search", "").strip()[:100]
+    if selected_session_id:
+        if not selected_session_id.isdigit():
+            abort(404)
+        selected_session = AttendanceSession.query.filter_by(id=int(selected_session_id)).first_or_404()
+        records_query = (
+            AttendanceRecord.query.join(StudentProfile)
+            .join(User)
+            .filter(AttendanceRecord.session_id == selected_session.id)
+        )
+        if student_search:
+            records_query = records_query.filter(
+                or_(
+                    User.full_name.ilike(f"%{student_search}%"),
+                    StudentProfile.student_number.ilike(f"%{student_search}%"),
+                )
+            )
+        session_records = records_query.order_by(AttendanceRecord.checked_in_at.desc()).all()
     stats = {
         "users": len(users),
         "students": User.query.filter_by(role="student").count(),
@@ -107,6 +148,11 @@ def dashboard():
         courses=courses,
         subjects=subjects,
         sessions=sessions,
+        selected_session=selected_session,
+        session_records=session_records,
+        session_search=session_search,
+        session_status=session_status,
+        student_search=student_search,
         audit_events=audit_events,
         audit_filters={"start_date": start_date, "end_date": end_date, "role": role_filter, "search": search},
         qr_tokens=qr_tokens,
@@ -114,6 +160,71 @@ def dashboard():
         announcements=announcements,
         now=datetime.utcnow(),
     )
+
+
+@admin_bp.route("/bulk-import", methods=["GET", "POST"])
+@login_required
+@role_required("admin")
+def bulk_import():
+    preview = None
+    result = None
+    import_error = None
+
+    if request.method == "POST":
+        stage = request.form.get("stage")
+        if stage not in {"preview", "import"}:
+            flash("Choose preview or import for the uploaded CSV files.", "error")
+            return redirect(url_for("admin.bulk_import"))
+
+        files = {kind: request.files.get(kind) for kind in CSV_COLUMNS}
+        preview = validate_import(files)
+        if stage == "import" and preview.is_valid:
+            if not email_delivery_configured(current_app.config):
+                import_error = (
+                    "Configure MAIL_HOST, MAIL_FROM, and PUBLIC_BASE_URL in Render "
+                    "before importing accounts."
+                )
+            else:
+                try:
+                    result = import_validated_rows(preview, current_user.id)
+                except ValueError as exc:
+                    import_error = str(exc)
+                except Exception:
+                    db.session.rollback()
+                    current_app.logger.exception("Bulk account import failed.")
+                    import_error = (
+                        "The import outcome could not be confirmed. Check the account "
+                        "and subject lists before retrying, then review the server logs."
+                    )
+
+    return render_template(
+        "admin/bulk_import.html",
+        columns=CSV_COLUMNS,
+        preview=preview,
+        result=result,
+        import_error=import_error,
+        mail_ready=email_delivery_configured(current_app.config),
+    )
+
+
+@admin_bp.route("/bulk-import/template/<template_kind>.csv")
+@login_required
+@role_required("admin")
+def bulk_import_template(template_kind):
+    columns = CSV_COLUMNS.get(template_kind)
+    if columns is None:
+        return {"error": "Unknown CSV template."}, 404
+
+    output = StringIO()
+    writer = csv.writer(output, lineterminator="\r\n")
+    writer.writerow(columns)
+    response = make_response(output.getvalue())
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="{template_kind}-template.csv"'
+    )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @admin_bp.route("/announcement/create", methods=["POST"])
@@ -471,6 +582,13 @@ def export_attendance_csv():
     subject_id = request.args.get("subject_id", "")
     student_id = request.args.get("student_id", "")
     faculty_id = request.args.get("faculty_id", "")
+    session_id = request.args.get("session_id", "")
+    if session_id:
+        if not session_id.isdigit():
+            abort(404)
+        if db.session.get(AttendanceSession, int(session_id)) is None:
+            abort(404)
+        query = query.filter(AttendanceSession.id == int(session_id))
     if subject_id.isdigit():
         query = query.filter(AttendanceSession.subject_id == int(subject_id))
     if student_id.isdigit():
@@ -507,7 +625,8 @@ def export_attendance_csv():
 
     response = make_response(output.getvalue())
     response.headers["Content-Type"] = "text/csv; charset=utf-8"
-    response.headers["Content-Disposition"] = "attachment; filename=institution-attendance.csv"
+    filename = f"attendance-session-{session_id}.csv" if session_id else "institution-attendance.csv"
+    response.headers["Content-Disposition"] = f"attachment; filename={filename}"
     response.headers["Cache-Control"] = "no-store"
     AuditLog.create_event(current_user.id, "institution_attendance_exported", details="Institution attendance report exported.")
     return response

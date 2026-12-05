@@ -3,7 +3,19 @@ from io import BytesIO
 
 import pytest
 from PIL import Image
-from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, create_engine, insert, make_url, select
+from sqlalchemy import (
+    Column,
+    ForeignKey,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    create_engine,
+    func,
+    insert,
+    make_url,
+    select,
+)
 
 from app import create_app
 from app.extensions import db
@@ -12,12 +24,22 @@ from app.config import (
     _normalize_database_url,
     _sqlalchemy_engine_options,
 )
-from app.models.models import FacultyProfile, StudentEnrollment, StudentProfile, Subject, User
+from app.models.models import (
+    AttendanceRecord,
+    AttendanceSession,
+    FacultyProfile,
+    FacultySubjectAssignment,
+    StudentEnrollment,
+    StudentProfile,
+    Subject,
+    User,
+)
 from scripts.migrate_sqlite_to_database import (
     _reset_postgresql_sequences,
     copy_database_data,
 )
 from scripts.seed_demo_data import seed_demo_data
+from scripts.seed_demo_data import DEMO_STUDENT_NAMES
 
 
 def test_sqlite_to_database_copy_preserves_rows_and_leaves_migration_version_alone(tmp_path):
@@ -204,16 +226,30 @@ def app_client():
     yield app.test_client()
 
 
-def test_login_page_loads(app_client):
+def test_login_page_loads_without_removed_login_guidance(app_client):
     response = app_client.get("/login")
     assert response.status_code == 200
-    assert b"Smart Dynamic Attendance System" in response.data
-    assert b"Secure and Efficient Attendance Management" in response.data
-    assert b"Save your login details in a secure password manager." in response.data
+    assert b"Privacy Attendance" in response.data
+    assert b"Secure attendance management" in response.data
+    assert b"Deployment does not reset an existing password" not in response.data
+    assert b"Student registrations require administrator approval" not in response.data
+    assert b"Forgot password?" in response.data
     assert b"images/login-campus.jpg" in response.data
     assert app_client.get("/static/images/login-campus.jpg").status_code == 200
     assert app_client.get("/static/images/login-study-fallback.jpg").status_code == 200
     assert b"Dashboard" not in response.data
+
+
+def test_invalid_login_shows_helpful_generic_error(app_client):
+    response = app_client.post(
+        "/login",
+        data={"email": "unknown@example.com", "password": "WrongPassword123!"},
+    )
+
+    assert response.status_code == 200
+    assert b"Invalid credentials or inactive account." in response.data
+    assert b"Forgot password?" in response.data
+    assert b"WrongPassword123!" not in response.data
 
 
 def test_student_registration_creates_pending_account(app_client):
@@ -222,6 +258,8 @@ def test_student_registration_creates_pending_account(app_client):
         "email": "new.student@example.com",
         "password": "StudentPassword123!",
         "confirm_password": "StudentPassword123!",
+        "year": "Year 2",
+        "section": "2026-A",
     })
     assert response.status_code == 302
     assert response.headers["Location"].endswith("/login")
@@ -231,6 +269,8 @@ def test_student_registration_creates_pending_account(app_client):
         assert user.role == "student"
         assert user.student_profile is not None
         assert user.student_profile.approved is False
+        assert user.student_profile.year == "Year 2"
+        assert user.student_profile.section == "2026-A"
 
 
 def test_admin_dashboard_hides_attendance_records_and_shows_login_guidance():
@@ -256,15 +296,15 @@ def test_admin_dashboard_hides_attendance_records_and_shows_login_guidance():
     assert b"Attendance records" not in dashboard.data
     assert b"attendance-records" not in dashboard.data
     assert b"Use the account email as the login username." in dashboard.data
-    assert b"demo.student001@example.com" in dashboard.data
-    assert b"Student123!" in dashboard.data
-    assert b"faculty01@example.com" in dashboard.data
-    assert b"Faculty123!" in dashboard.data
+    assert b"demo.student001@example.com" not in dashboard.data
+    assert b"Student123!" not in dashboard.data
+    assert b"faculty01@example.com" not in dashboard.data
+    assert b"Faculty123!" not in dashboard.data
     assert b"dashboard.admin@example.com" in dashboard.data
-    assert b"ADMIN_PASSWORD" in dashboard.data
+    assert b"ADMIN_PASSWORD" not in dashboard.data
 
 
-def test_student_scan_page_explains_secure_camera_requirements():
+def test_student_scan_page_hides_camera_requirements_guidance():
     app = create_app({
         "TESTING": True,
         "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
@@ -284,8 +324,8 @@ def test_student_scan_page_explains_secure_camera_requirements():
     assert login.status_code == 302
     scan_page = client.get("/student/scan")
     assert scan_page.status_code == 200
-    assert b"Camera access requires HTTPS or localhost." in scan_page.data
-    assert b"allow camera permission in your browser." in scan_page.data
+    assert b"Camera access requires HTTPS or localhost." not in scan_page.data
+    assert b"Scan the faculty QR code using your camera." not in scan_page.data
     assert scan_page.data.count(b"/static/js/app.js") == 1
 
 
@@ -346,7 +386,7 @@ def test_health_endpoint_checks_database_connection(app_client):
     assert response.get_json() == {"status": "ok", "database": "ok"}
 
 
-def test_seed_demo_data_creates_safe_demo_roster():
+def test_seed_demo_data_creates_students_faculty_classes_and_attendance_sessions():
     app = create_app({
         "TESTING": True,
         "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
@@ -362,6 +402,52 @@ def test_seed_demo_data_creates_safe_demo_roster():
         admin_users = db.session.query(User).filter_by(role="admin").count()
         subjects = db.session.query(Subject).count()
         enrollments = db.session.query(StudentEnrollment).count()
+        assignments = db.session.query(FacultySubjectAssignment).count()
+        finalized_sessions = db.session.query(AttendanceSession).filter_by(status="finalized").count()
+        active_sessions = db.session.query(AttendanceSession).filter_by(status="active").count()
+        demo_students = (
+            User.query.filter(User.email.like("demo.student%@example.com"))
+            .order_by(User.email)
+            .all()
+        )
+        demo_student_profile_ids = [
+            student.student_profile.id
+            for student in demo_students
+        ]
+        demo_class_sessions = AttendanceSession.query.filter(
+            AttendanceSession.title.like("Class %"),
+            AttendanceSession.status == "finalized",
+        ).all()
+        demo_live_sessions = AttendanceSession.query.filter_by(
+            title="Demo live QR session",
+            status="active",
+        ).all()
+        demo_class_session_ids = [session.id for session in demo_class_sessions]
+        demo_live_session_ids = [session.id for session in demo_live_sessions]
+        class_attendance = dict(
+            db.session.query(AttendanceRecord.student_id, func.count(AttendanceRecord.id))
+            .filter(
+                AttendanceRecord.session_id.in_(demo_class_session_ids),
+                AttendanceRecord.status == "present",
+            )
+            .group_by(AttendanceRecord.student_id)
+            .all()
+        )
+        present_pairs = set(
+            db.session.query(AttendanceRecord.student_id, AttendanceRecord.session_id)
+            .filter(
+                AttendanceRecord.session_id.in_(demo_class_session_ids),
+                AttendanceRecord.status == "present",
+            )
+            .all()
+        )
+        live_attendance_count = AttendanceRecord.query.filter(
+            AttendanceRecord.session_id.in_(demo_live_session_ids),
+            AttendanceRecord.status == "present",
+        ).count()
+        demo_attendance_count = AttendanceRecord.query.filter(
+            AttendanceRecord.session_id.in_(demo_class_session_ids + demo_live_session_ids),
+        ).count()
 
     assert student_profiles == 63
     assert faculty_users == 8
@@ -369,14 +455,81 @@ def test_seed_demo_data_creates_safe_demo_roster():
     assert total_users >= 72
     assert subjects == 10
     assert enrollments == 63 * 10
+    assert assignments == 8 * 5
+    assert finalized_sessions == 8 * 10
+    assert active_sessions == 8
+    assert len(demo_class_sessions) == 80
+    assert len(demo_live_sessions) == 8
+    assert live_attendance_count == 63 * 8
+
+    absence_patterns = []
+    for student_index, student_profile_id in enumerate(demo_student_profile_ids):
+        present_count = class_attendance.get(student_profile_id, 0)
+        assert 0 < present_count < len(demo_class_sessions)
+        percentage = present_count * 100 / len(demo_class_sessions)
+        assert (percentage < 80) == (student_index < 21)
+        absence_patterns.append(
+            frozenset(
+                session.id
+                for session in demo_class_sessions
+                if (student_profile_id, session.id) not in present_pairs
+            )
+        )
+    assert len(set(absence_patterns)) > 1
+
+    student_client = app.test_client()
+    login = student_client.post(
+        "/login",
+        data={"email": "demo.student001@example.com", "password": "Student123!"},
+    )
+    assert login.status_code == 302
+    student_dashboard = student_client.get("/student/dashboard")
+    assert student_dashboard.status_code == 200
+    assert student_dashboard.data.count(b'class="status-pill status-present"') == 8
 
     with app.app_context():
+        first_student = User.query.filter_by(email="demo.student001@example.com").one()
+        last_student = User.query.filter_by(email="demo.student063@example.com").one()
+        assert first_student.full_name == DEMO_STUDENT_NAMES[0]
+        assert last_student.full_name == DEMO_STUDENT_NAMES[62]
+        first_student.full_name = "Demo Student 001"
+        db.session.commit()
         seed_demo_data(app=app)
+        assert first_student.full_name == DEMO_STUDENT_NAMES[0]
+        assert AttendanceRecord.query.filter(
+            AttendanceRecord.session_id.in_(demo_class_session_ids + demo_live_session_ids),
+        ).count() == demo_attendance_count
         student_profiles_after = db.session.query(StudentProfile).count()
         faculty_users_after = db.session.query(User).filter_by(role="faculty").count()
+        finalized_sessions_after = db.session.query(AttendanceSession).filter_by(status="finalized").count()
 
     assert student_profiles_after == 63
     assert faculty_users_after == 8
+    assert finalized_sessions_after == 8 * 10
+
+
+def test_faculty_dashboard_separates_qr_generation_from_session_history():
+    app = create_app({
+        "TESTING": True,
+        "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+        "WTF_CSRF_ENABLED": False,
+    })
+    with app.app_context():
+        db.create_all()
+        seed_demo_data(app=app)
+
+    client = app.test_client()
+    login = client.post(
+        "/login",
+        data={"email": "faculty01@example.com", "password": "Faculty123!"},
+    )
+    assert login.status_code == 302
+    response = client.get("/faculty/dashboard")
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert "Class 10" in html
+    assert html.count("Generate QR") == 1
+    assert html.index('id="qr-panel"') < html.index('id="sessions"')
 
 
 def test_student_profile_photo_is_private_and_owner_scoped():
@@ -477,7 +630,7 @@ def test_profile_page_persists_role_details_and_privacy_settings():
         assert refreshed.location == "Nairobi"
         assert refreshed.privacy_level == "limited"
         assert refreshed.student_profile.student_number == "REG-9001"
-        assert refreshed.student_profile.year == "Year 2"
+        assert refreshed.student_profile.year == "Year 3"
         assert refreshed.student_profile.section == "C"
         assert refreshed.student_profile.date_of_birth.isoformat() == "2004-02-29"
         assert refreshed.student_profile.gender == "Female"

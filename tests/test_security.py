@@ -31,7 +31,7 @@ from app.models.models import (
 from app.services.attendance_analytics import calculate_attendance_percentage
 from app.services.backup_service import create_backup
 from app.services.csv_service import safe_csv_cell
-from app.services.password_reset_service import issue_password_reset
+from app.services.password_reset_service import issue_password_reset, send_password_reset
 from app.services.qr_service import generate_qr_payload, sign_payload, verify_qr_payload
 from app.services.totp_service import encrypt_secret, generate_secret
 
@@ -170,10 +170,20 @@ def test_admin_controls_are_admin_only_and_revoke_sessions(app_seed):
     assert b"Dashboard" not in admin_workspace.data
     assert b"Student Management" in admin_workspace.data
     assert b"Faculty Management" in admin_workspace.data
+    session_details = admin_client.get(f"/admin/dashboard?selected_session={closed_session.id}")
+    assert b"Algorithms Test attendance details" in session_details.data
+    assert b"Student One" in session_details.data
+    filtered_details = admin_client.get(
+        f"/admin/dashboard?selected_session={closed_session.id}&student_search=missing"
+    )
+    assert b"No attendance records match this search." in filtered_details.data
     attendance_report = admin_client.get("/admin/attendance.csv")
     assert attendance_report.status_code == 200
     assert b"checked_in_utc,student,student_number,faculty,subject,session,status,verification" in attendance_report.data
     assert b"Student One" in attendance_report.data
+    session_report = admin_client.get(f"/admin/attendance.csv?session_id={closed_session.id}")
+    assert b"Algorithms Test" in session_report.data
+    assert b"Algorithms Lab" not in session_report.data
     audit_export = admin_client.get("/admin/audit.csv")
     assert audit_export.status_code == 200
     assert b"timestamp_utc,role,event_type" in audit_export.data
@@ -183,7 +193,6 @@ def test_admin_controls_are_admin_only_and_revoke_sessions(app_seed):
     with app.app_context():
         with pytest.raises(ValueError, match="no longer active"):
             verify_qr_payload(payload)
-
     student_client = app.test_client()
     student_login = student_client.post("/login", data={"email": "student@example.com", "password": "Student123!"})
     assert student_login.status_code == 302
@@ -203,6 +212,116 @@ def test_admin_controls_are_admin_only_and_revoke_sessions(app_seed):
     student_dashboard = student_client.get("/student/dashboard")
     assert student_dashboard.status_code == 302, student_dashboard.get_data(as_text=True)
     assert admin_client.post(f"/admin/user/{admin_id}/status", data={"status": "suspended"}).status_code == 302
+
+
+def test_bootstrap_admin_does_not_overwrite_existing_password(app_seed, monkeypatch):
+    app, *_ = app_seed
+    monkeypatch.setenv("ADMIN_EMAIL", "existing.admin@example.com")
+    monkeypatch.setenv("ADMIN_PASSWORD", "NewConfiguredPassword123!")
+    with app.app_context():
+        admin = User(
+            email="existing.admin@example.com",
+            full_name="Existing Administrator",
+            role="admin",
+        )
+        admin.password = "OriginallyConfiguredPassword123!"
+        db.session.add(admin)
+        db.session.commit()
+
+    result = app.test_cli_runner().invoke(args=["bootstrap-admin"])
+
+    assert result.exit_code == 0
+    assert "Administrator account already exists." in result.output
+    with app.app_context():
+        admin = User.query.filter_by(email="existing.admin@example.com").one()
+        assert admin.check_password("OriginallyConfiguredPassword123!")
+        assert not admin.check_password("NewConfiguredPassword123!")
+
+    login = app.test_client().post(
+        "/login",
+        data={
+            "email": "existing.admin@example.com",
+            "password": "OriginallyConfiguredPassword123!",
+        },
+    )
+    assert login.status_code == 302
+    assert login.headers["Location"].endswith("/admin/dashboard")
+
+
+def test_password_reset_request_is_generic_and_uses_configured_mail(monkeypatch, app_seed):
+    app, _, student_profile, *_ = app_seed
+    delivered = []
+    monkeypatch.setattr(
+        "app.auth.routes.send_password_reset",
+        lambda user, token: delivered.append((user.email, token)) or True,
+    )
+    client = app.test_client()
+
+    existing = client.post(
+        "/password-reset/request",
+        data={"email": "student@example.com"},
+    )
+    unknown = client.post(
+        "/password-reset/request",
+        data={"email": "nobody@example.com"},
+    )
+
+    assert existing.status_code == 302
+    assert unknown.status_code == 302
+    with client:
+        response = client.get("/login")
+        assert b"If the account is eligible, a password reset link will be sent." in response.data
+    assert len(delivered) == 1
+    assert delivered[0][0] == "student@example.com"
+    with app.app_context():
+        reset = PasswordResetToken.query.one()
+        assert reset.user_id == student_profile.user_id
+        assert reset.token_hash == hashlib.sha256(delivered[0][1].encode("utf-8")).hexdigest()
+
+
+def test_password_setup_email_uses_tls_and_one_time_link(monkeypatch, app_seed):
+    app, *_ = app_seed
+    sent_messages = []
+    tls_contexts = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout):
+            assert host == "smtp.example.com"
+            assert port == 587
+            assert timeout == 10
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return False
+
+        def starttls(self, context):
+            tls_contexts.append(context)
+
+        def send_message(self, message):
+            sent_messages.append(message)
+
+    monkeypatch.setattr("app.services.password_reset_service.smtplib.SMTP", FakeSMTP)
+    app.config.update({
+        "MAIL_HOST": "smtp.example.com",
+        "MAIL_PORT": 587,
+        "MAIL_USE_TLS": True,
+        "MAIL_FROM": "attendance@example.com",
+        "MAIL_USERNAME": None,
+        "MAIL_PASSWORD": None,
+        "PUBLIC_BASE_URL": "https://attendance.example.com",
+        "PASSWORD_RESET_TTL_MINUTES": 30,
+    })
+    with app.app_context():
+        user = User.query.filter_by(email="student@example.com").one()
+        assert send_password_reset(user, "single-use-test-token")
+
+    assert len(tls_contexts) == 1
+    assert len(sent_messages) == 1
+    assert sent_messages[0]["To"] == "student@example.com"
+    assert "Set or reset" in sent_messages[0]["Subject"]
+    assert "https://attendance.example.com/password-reset#single-use-test-token" in sent_messages[0].get_content()
 
 
 def test_admin_can_edit_account_without_changing_role_and_invalidates_sessions(app_seed):
@@ -262,12 +381,19 @@ def test_student_dashboard_subject_history_and_pdf_report_are_private(app_seed):
 
     dashboard = client.get("/student/dashboard")
     assert dashboard.status_code == 200
-    assert b"QR attendance history" in dashboard.data
+    assert b"Attendance history" in dashboard.data
     assert b"Account Protected:" not in dashboard.data
 
     subject_page = client.get(f"/student/subject/{subject.id}")
     assert subject_page.status_code == 200
-    assert b"Complete date-wise attendance history" in subject_page.data
+    assert b"Attendance by session" in subject_page.data
+    assert b"View details" in subject_page.data
+
+    session_page = client.get(f"/student/session/{closed_session.id}")
+    assert session_page.status_code == 200
+    assert b"Algorithms Test" in session_page.data
+    assert b"Your attendance" in session_page.data
+    assert b"Present" in session_page.data
 
     report = client.get("/student/report.pdf")
     assert report.status_code == 200
@@ -292,6 +418,7 @@ def test_student_dashboard_subject_history_and_pdf_report_are_private(app_seed):
     )
     assert outsider_login.status_code == 302
     assert outsider_client.get(f"/student/subject/{subject.id}").status_code == 404
+    assert outsider_client.get(f"/student/session/{closed_session.id}").status_code == 404
     assert outsider_client.get(f"/profile/photo/{student_profile.user_id}").status_code == 404
 
     with app.app_context():

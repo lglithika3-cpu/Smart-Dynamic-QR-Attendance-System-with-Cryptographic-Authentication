@@ -1,0 +1,118 @@
+{% extends 'base.html' %}
+
+{% block content %}
+<section class="content-panel">
+  <div class="panel-card">
+    <h1>Bulk roster import</h1>
+    <p class="muted">
+      Upload all four UTF-8 CSV files together. Preview validates the rows without
+      changing the database. Import revalidates the files before saving.
+    </p>
+    {% if not mail_ready %}
+      <p class="flash error" role="alert">
+        Password setup email is not configured. Set MAIL_HOST, MAIL_FROM, and
+        PUBLIC_BASE_URL in Render before importing accounts.
+      </p>
+    {% endif %}
+    <h2>CSV templates</h2>
+    <ul class="request-list">
+      {% for kind in columns %}
+        <li><a href="{{ url_for('admin.bulk_import_template', template_kind=kind) }}">Download {{ kind }} CSV template</a></li>
+      {% endfor %}
+    </ul>
+    <p class="muted">
+      The subjects template includes <code>course_code</code> because each existing
+      subject must belong to a course in the selected department. Use a department
+      name or code already configured in Academic Setup. The assignment
+      <code>faculty_id</code> is the faculty employee ID.
+    </p>
+  </div>
+
+  {% if import_error %}
+    <div class="panel-card" role="alert">
+      <h2>Import not completed</h2>
+      <p class="flash error">{{ import_error }}</p>
+    </div>
+  {% endif %}
+
+  {% if result %}
+    <div class="panel-card" role="status">
+      <h2>Import completed</h2>
+      <p>
+        Created {{ result.created.students }} student accounts,
+        {{ result.created.faculty }} faculty accounts,
+        {{ result.created.subjects }} subjects, and
+        {{ result.created.assignments }} faculty assignments.
+      </p>
+      <p>{{ result.invitations_sent }} password setup emails sent.</p>
+      {% if result.invitation_errors %}
+        <h3>Invitation delivery issues</h3>
+        <ul class="request-list">
+          {% for error in result.invitation_errors %}
+            <li>{{ error.message }}</li>
+          {% endfor %}
+        </ul>
+        <p class="muted">The accounts remain created. Use the password-reset workflow after email delivery is fixed.</p>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  {% if preview %}
+    <div class="panel-card" role="status">
+      <h2>Validation preview</h2>
+      <ul class="request-list">
+        {% for kind, count in preview.counts.items() %}
+          <li>{{ kind|capitalize }} rows: {{ count }}</li>
+        {% endfor %}
+      </ul>
+      {% if preview.errors %}
+        <h3>Row validation errors ({{ preview.errors|length }})</h3>
+        <ul class="request-list">
+          {% for error in preview.errors %}
+            <li>
+              {% if error.row %}{{ error.file }}, row {{ error.row }}:{% else %}{{ error.file }}:{% endif %}
+              {{ error.message }}
+            </li>
+          {% endfor %}
+        </ul>
+      {% elif preview.is_valid and not result and not import_error %}
+        <p class="flash success">All rows are valid. No accounts or records have been created yet.</p>
+        {% if mail_ready %}
+          <h3>Confirm import</h3>
+          <p>Re-select the same four CSV files. They will be validated again before any database changes.</p>
+          <form method="post" enctype="multipart/form-data">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+            <input type="hidden" name="stage" value="import" />
+            {% for kind in columns %}
+              <div class="field">
+                <label for="confirm-{{ kind }}">{{ kind|capitalize }} CSV</label>
+                <input id="confirm-{{ kind }}" type="file" name="{{ kind }}" accept=".csv,text/csv" required />
+              </div>
+            {% endfor %}
+            <button class="primary-btn" type="submit">Import validated roster</button>
+          </form>
+        {% endif %}
+      {% endif %}
+    </div>
+  {% endif %}
+
+  {% if not preview or preview.errors or import_error %}
+    <div class="panel-card">
+      <h2>Upload roster files</h2>
+      <form method="post" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+        <input type="hidden" name="stage" value="preview" />
+        {% for kind in columns %}
+          <div class="field">
+            <label for="{{ kind }}-csv">{{ kind|capitalize }} CSV</label>
+            <input id="{{ kind }}-csv" type="file" name="{{ kind }}" accept=".csv,text/csv" required />
+          </div>
+        {% endfor %}
+        <button class="primary-btn" type="submit">Validate and preview</button>
+      </form>
+    </div>
+  {% endif %}
+
+  <p><a href="{{ url_for('admin.dashboard') }}">Return to admin dashboard</a></p>
+</section>
+{% endblock %}

@@ -1,0 +1,36 @@
+{% extends 'base.html' %}
+{% import 'macros/icons.html' as icons %}
+
+{% block content %}
+<section class="content-panel">
+  <a class="secondary-btn" href="{{ url_for('student.dashboard', _anchor='available-sessions') }}">{{ icons.icon('arrow-left') }}Back to attendance</a>
+  <h1>{{ icons.icon('calendar-clock') }}{{ attendance_session.title }}</h1>
+  <div class="panel-card">
+    <dl class="session-summary">
+      <div><dt>Subject</dt><dd>{{ attendance_session.subject.name }} ({{ attendance_session.subject.code }})</dd></div>
+      <div><dt>Faculty</dt><dd>{{ attendance_session.faculty.user.full_name if attendance_session.faculty and attendance_session.faculty.user else 'Not assigned' }}</dd></div>
+      <div><dt>Date</dt><dd>{{ (attendance_session.start_time or attendance_session.created_at).strftime('%Y-%m-%d %H:%M UTC') }}</dd></div>
+      <div><dt>Session status</dt><dd>{{ attendance_session.status|capitalize }}</dd></div>
+      <div><dt>Your attendance</dt><dd>{{ record.status|capitalize if record else ('Not marked yet' if attendance_session.status == 'active' else 'Absent' if attendance_session.status == 'finalized' else 'Not recorded') }}</dd></div>
+      {% if record %}
+        <div><dt>Checked in</dt><dd>{{ record.checked_in_at.strftime('%Y-%m-%d %H:%M:%S UTC') }}</dd></div>
+      {% endif %}
+    </dl>
+  </div>
+  <div class="panel-card session-actions">
+    {% if attendance_session.status == 'active' and not record %}
+      <a class="primary-btn" href="{{ url_for('student.scan') }}">{{ icons.icon('scan-qr-code') }}Scan QR</a>
+    {% endif %}
+    {% if record and pending_correction %}
+      <span class="muted">A correction request is pending.</span>
+    {% elif record %}
+      <form method="post" action="{{ url_for('student.request_attendance_correction', record_id=record.id) }}" class="correction-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+        <label class="visually-hidden" for="session-correction-reason">Correction reason</label>
+        <input id="session-correction-reason" type="text" name="reason" maxlength="500" placeholder="Why is a correction needed?" required />
+        <button class="secondary-btn" type="submit">Request correction</button>
+      </form>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

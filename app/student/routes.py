@@ -48,6 +48,12 @@ def dashboard():
         if profile
         else []
     )
+    active_session_ids = {attendance_session.id for attendance_session in sessions}
+    active_session_records = {
+        record.session_id: record
+        for record in records
+        if record.session_id in active_session_ids
+    }
     percentage = calculate_attendance_percentage(profile.id) if profile else 0.0
     completed_sessions = []
     if subject_ids:
@@ -131,6 +137,11 @@ def dashboard():
         .order_by(AttendanceCorrectionRequest.created_at.desc())
         .all()
     )
+    pending_correction_record_ids = {
+        correction.record_id
+        for correction in correction_requests
+        if correction.status == "pending"
+    }
     security_events = (
         AuditLog.query.filter(
             AuditLog.user_id == current_user.id,
@@ -153,6 +164,7 @@ def dashboard():
         "student/dashboard.html",
         enrollments=enrollments,
         sessions=sessions,
+        active_session_records=active_session_records,
         records=records,
         attendance_percentage=percentage,
         total_classes=len(completed_sessions),
@@ -160,6 +172,7 @@ def dashboard():
         classes_missed=max(len(completed_sessions) - len(attended_records), 0),
         subject_summaries=subject_summaries,
         correction_requests=correction_requests,
+        pending_correction_record_ids=pending_correction_record_ids,
         security_events=security_events,
         latest_attendance=latest_attendance,
         attendance_threshold=attendance_threshold,
@@ -212,6 +225,13 @@ def subject_history(subject_id):
         }
         for attendance_session in sessions
     ]
+    pending_correction_record_ids = {
+        correction.record_id
+        for correction in AttendanceCorrectionRequest.query.filter_by(
+            requester_id=current_user.id,
+            status="pending",
+        ).all()
+    }
     present_count = sum(item["status"] == "Present" for item in history)
     percentage = round(present_count * 100 / len(history), 2) if history else 0.0
     faculty_names = ", ".join(
@@ -227,6 +247,45 @@ def subject_history(subject_id):
         absent=max(len(history) - present_count, 0),
         percentage=percentage,
         faculty_names=faculty_names,
+        pending_correction_record_ids=pending_correction_record_ids,
+    )
+
+
+@student_bp.route("/session/<int:session_id>")
+@login_required
+def session_details(session_id):
+    if current_user.role != "student" or current_user.student_profile is None:
+        flash("Only students can view session details.", "error")
+        return redirect(url_for("index"))
+    attendance_session = (
+        AttendanceSession.query.join(
+            StudentEnrollment,
+            StudentEnrollment.subject_id == AttendanceSession.subject_id,
+        )
+        .filter(
+            AttendanceSession.id == session_id,
+            StudentEnrollment.student_id == current_user.student_profile.id,
+        )
+        .first_or_404()
+    )
+    record = AttendanceRecord.query.filter_by(
+        session_id=attendance_session.id,
+        student_id=current_user.student_profile.id,
+    ).first()
+    pending_correction = (
+        AttendanceCorrectionRequest.query.filter_by(
+            record_id=record.id,
+            requester_id=current_user.id,
+            status="pending",
+        ).first()
+        if record
+        else None
+    )
+    return render_template(
+        "student/session_details.html",
+        attendance_session=attendance_session,
+        record=record,
+        pending_correction=pending_correction,
     )
 
 

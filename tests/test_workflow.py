@@ -32,6 +32,7 @@ def workflow_app():
         "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
         "WTF_CSRF_ENABLED": True,
         "RATELIMIT_ENABLED": False,
+        "QR_TOKEN_TTL_SECONDS": 600,
     })
     with app.app_context():
         db.create_all()
@@ -86,6 +87,47 @@ def _login(client, email, password):
         data={"csrf_token": token, "email": email, "password": password},
         follow_redirects=False,
     )
+
+
+def test_faculty_session_history_shows_attendance_only_for_selected_session(workflow_app):
+    with workflow_app.app_context():
+        faculty = User.query.filter_by(email="faculty@example.com").one()
+        students = User.query.filter(User.email.in_(["student1@example.com", "student2@example.com"])).order_by(User.email).all()
+        first_session = AttendanceSession(
+            title="Session Alpha",
+            subject_id=Subject.query.first().id,
+            faculty_id=faculty.faculty_profile.id,
+            status="finalized",
+        )
+        second_session = AttendanceSession(
+            title="Session Beta",
+            subject_id=Subject.query.first().id,
+            faculty_id=faculty.faculty_profile.id,
+            status="finalized",
+        )
+        db.session.add_all([first_session, second_session])
+        db.session.flush()
+        student_profiles = [user.student_profile for user in students]
+        db.session.add_all([
+            AttendanceRecord(session_id=first_session.id, student_id=student_profiles[0].id),
+            AttendanceRecord(session_id=second_session.id, student_id=student_profiles[1].id),
+        ])
+        db.session.commit()
+        first_session_id = first_session.id
+
+    client = workflow_app.test_client()
+    assert _login(client, "faculty@example.com", "Faculty123!").status_code == 302
+
+    history = client.get("/faculty/dashboard#sessions").get_data(as_text=True)
+    history = history[history.index('id="sessions"'):history.index('id="corrections"')]
+    assert "Session Alpha" in history and "Session Beta" in history
+    assert "Student One" not in history and "Student Two" not in history
+
+    selected = client.get(f"/faculty/dashboard?selected_session={first_session_id}#sessions").get_data(as_text=True)
+    selected = selected[selected.index('id="sessions"'):selected.index('id="corrections"')]
+    assert "Session Alpha attendance details" in selected
+    assert "Student One" in selected
+    assert "Student Two" not in selected
 
 
 def test_csrf_protected_faculty_to_student_attendance_workflow(workflow_app):
@@ -151,6 +193,7 @@ def test_csrf_protected_faculty_to_student_attendance_workflow(workflow_app):
     assert qr_data["qr_image"].startswith("data:image/png;base64,")
     qr_token = json.loads(qr_data["token"])
     assert qr_token["exp"] - qr_token["iat"] == workflow_app.config["QR_TOKEN_TTL_SECONDS"]
+    assert qr_token["exp"] - qr_token["iat"] == 600
     assert qr_data["refresh_seconds"] == max(workflow_app.config["QR_TOKEN_TTL_SECONDS"] - 1, 1)
     assert qr_token["faculty_id"]
     assert qr_token["nonce"]
@@ -162,7 +205,7 @@ def test_csrf_protected_faculty_to_student_attendance_workflow(workflow_app):
     assert b"My Attendance" in student_dashboard.data
     assert b"Dashboard" not in student_dashboard.data
     scan_page = student_client.get("/student/scan")
-    assert b"Camera access requires HTTPS or localhost." in scan_page.data
+    assert b"Camera access requires HTTPS or localhost." not in scan_page.data
     scan_csrf = re.search(r'<meta name="csrf-token" content="([^"]+)"', scan_page.get_data(as_text=True)).group(1)
 
     invalid_payload = json.loads(qr_data["token"])

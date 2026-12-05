@@ -159,6 +159,11 @@ def register():
     form = RegistrationForm()
     if request.method == "POST" and form.validate_on_submit():
         email = form.email.data.lower().strip()
+        year = (request.form.get("year") or "").strip()
+        section = (request.form.get("section") or "").strip()
+        if len(year) > 20 or len(section) > 20:
+            flash("Year of study and session / section must be 20 characters or fewer.", "error")
+            return render_template("auth/login.html", form=form, register_view=True)
         if User.query.filter_by(email=email).first():
             flash("That email is already registered.", "error")
             return render_template("auth/login.html", form=form)
@@ -169,7 +174,13 @@ def register():
         db.session.add(user)
         db.session.flush()
 
-        student_profile = StudentProfile(user_id=user.id, approved=False, status="pending")
+        student_profile = StudentProfile(
+            user_id=user.id,
+            year=year or None,
+            section=section or None,
+            approved=False,
+            status="pending",
+        )
         db.session.add(student_profile)
         db.session.commit()
         AuditLog.create_event(user.id, "student_registration", details="Student registered and pending approval.")
@@ -311,14 +322,15 @@ def profile():
 
         if student_profile is not None:
             section = (request.form.get("section") or "").strip()
+            year = (request.form.get("year") or "").strip()
             gender = (request.form.get("gender") or "").strip()
             birth_date_value = (request.form.get("date_of_birth") or "").strip()
             address = (request.form.get("address") or "").strip()
             guardian_name = (request.form.get("guardian_name") or "").strip()
             guardian_contact = (request.form.get("guardian_contact") or "").strip()
             emergency_contact = (request.form.get("emergency_contact") or "").strip()
-            student_values = (section, gender, address, guardian_name, guardian_contact, emergency_contact)
-            student_limits = (20, 40, 255, 255, 40, 40)
+            student_values = (year, section, gender, address, guardian_name, guardian_contact, emergency_contact)
+            student_limits = (20, 20, 40, 255, 255, 40, 40)
             if any(len(value) > limit for value, limit in zip(student_values, student_limits)):
                 flash("One or more student profile fields exceed their length limit.", "error")
                 return redirect(url_for("auth.profile"))
@@ -331,6 +343,7 @@ def profile():
                 flash("Date of birth must be in the past.", "error")
                 return redirect(url_for("auth.profile"))
 
+            student_profile.year = year or None
             student_profile.section = section or None
             student_profile.gender = gender or None
             student_profile.date_of_birth = birth_date

@@ -14,24 +14,36 @@
       <div class="stat-card">{{ icons.icon('chart-no-axes-combined') }}<div><span>Attendance</span><strong>{{ percentage }}%</strong></div></div>
     </div>
     <div class="panel-card">
-      <h3>{{ icons.icon('history') }}Complete date-wise attendance history</h3>
+      <h3>{{ icons.icon('history') }}Attendance by session</h3>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>Date</th><th>Class / period</th><th>Faculty</th><th>Status</th><th>Marked at (UTC)</th><th>QR verification</th></tr></thead>
+          <thead><tr><th>Date</th><th>Session</th><th>Faculty</th><th>Status</th><th>Marked at (UTC)</th><th>Options</th></tr></thead>
           <tbody>
             {% for item in history %}
               {% set session = item.session %}
               {% set record = item.record %}
               <tr>
                 <td>{{ (session.start_time or session.created_at).strftime('%Y-%m-%d') }}</td>
-                <td>{{ session.title }}</td>
+                <td><a href="{{ url_for('student.session_details', session_id=session.id) }}">{{ session.title }}</a></td>
                 <td>{{ session.faculty.user.full_name if session.faculty and session.faculty.user else 'Not assigned' }}</td>
                 <td>{{ item.status }}</td>
                 <td>{{ record.checked_in_at.strftime('%Y-%m-%d %H:%M') if record else '-' }}</td>
-                <td>{{ 'Successful authenticated QR' if record and record.token_id else ('Legacy record' if record else 'Not applicable') }}</td>
+                <td class="session-actions">
+                  <a class="secondary-btn" href="{{ url_for('student.session_details', session_id=session.id) }}">View details</a>
+                  {% if record and record.id not in pending_correction_record_ids %}
+                    <form method="post" action="{{ url_for('student.request_attendance_correction', record_id=record.id) }}" class="correction-form">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+                      <label class="visually-hidden" for="history-correction-reason-{{ record.id }}">Correction reason</label>
+                      <input id="history-correction-reason-{{ record.id }}" type="text" name="reason" maxlength="500" placeholder="Why is a correction needed?" required />
+                      <button class="secondary-btn" type="submit">Request correction</button>
+                    </form>
+                  {% elif record %}
+                    <span class="muted">Correction pending</span>
+                  {% endif %}
+                </td>
               </tr>
             {% else %}
-              <tr><td colspan="6">No finalized sessions are available for this subject.</td></tr>
+              <tr><td colspan="6">No completed sessions for this subject.</td></tr>
             {% endfor %}
           </tbody>
         </table>
